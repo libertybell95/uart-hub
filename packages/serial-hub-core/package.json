@@ -1,0 +1,29 @@
+{
+  "name": "@uart-hub/core",
+  "version": "1.0.0",
+  "description": "UART Hub Core Service - Serial port management and logging",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "uart-hub-core": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "clean": "rimraf dist",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@uart-hub/shared": "workspace:*",
+    "sql.js": "^1.10.2",
+    "serialport": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/sql.js": "^1.4.9",
+    "@types/node": "^20.11.0",
+    "rimraf": "^5.0.5",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.3"
+  }
+}

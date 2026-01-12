@@ -1,0 +1,23 @@
+{
+  "name": "uart-hub",
+  "version": "1.0.0",
+  "description": "Cross-platform UART monitoring and logging system",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "start": "node scripts/start.mjs",
+    "start:core": "node scripts/start.mjs --core",
+    "start:gui": "node scripts/start.mjs --gui",
+    "start:mcp": "node scripts/start.mjs --mcp",
+    "dev:core": "pnpm --filter @uart-hub/core dev",
+    "dev:gui": "pnpm --filter @uart-hub/gui dev",
+    "dev:mcp": "pnpm --filter @uart-hub/mcp dev",
+    "clean": "pnpm -r clean",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "packageManager": "pnpm@8.15.0"
+}

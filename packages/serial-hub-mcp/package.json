@@ -1,0 +1,28 @@
+{
+  "name": "@uart-hub/mcp",
+  "version": "1.0.0",
+  "description": "UART Hub MCP Server - LLM/Agent access to serial logs",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "uart-hub-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "clean": "rimraf dist",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@uart-hub/shared": "workspace:*",
+    "zod": "^3.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "rimraf": "^5.0.5",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.3"
+  }
+}
