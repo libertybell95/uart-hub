@@ -89,7 +89,7 @@ importers:
     dependencies:
       '@modelcontextprotocol/sdk':
         specifier: ^1.0.0
-        version: 1.25.2(hono@4.11.3)(zod@3.25.76)
+        version: 1.25.2(hono@4.11.7)(zod@3.25.76)
       '@uart-hub/shared':
         specifier: workspace:*
         version: link:../shared
@@ -2482,13 +2482,13 @@ packages:
       csstype: 3.2.3
     dev: false
 
-  /@hono/node-server@1.19.7(hono@4.11.3):
+  /@hono/node-server@1.19.7(hono@4.11.7):
     resolution: {integrity: sha512-vUcD0uauS7EU2caukW8z5lJKtoGMokxNbJtBiwHgpqxEXokaHCBkQUmCHhjFB1VUTWdqj25QoMkMKzgjq+uhrw==}
     engines: {node: '>=18.14.1'}
     peerDependencies:
       hono: ^4
     dependencies:
-      hono: 4.11.3
+      hono: 4.11.7
     dev: false
 
   /@isaacs/cliui@8.0.2:
@@ -2552,7 +2552,7 @@ packages:
       - supports-color
     dev: true
 
-  /@modelcontextprotocol/sdk@1.25.2(hono@4.11.3)(zod@3.25.76):
+  /@modelcontextprotocol/sdk@1.25.2(hono@4.11.7)(zod@3.25.76):
     resolution: {integrity: sha512-LZFeo4F9M5qOhC/Uc1aQSrBHxMrvxett+9KLHt7OhcExtoiRN9DKgbZffMP/nxjutWDQpfMDfP3nkHI4X9ijww==}
     engines: {node: '>=18'}
     peerDependencies:
@@ -2562,7 +2562,7 @@ packages:
       '@cfworker/json-schema':
         optional: true
     dependencies:
-      '@hono/node-server': 1.19.7(hono@4.11.3)
+      '@hono/node-server': 1.19.7(hono@4.11.7)
       ajv: 8.17.1
       ajv-formats: 3.0.1(ajv@8.17.1)
       content-type: 1.0.5
@@ -4376,8 +4376,8 @@ packages:
     dependencies:
       function-bind: 1.1.2
 
-  /hono@4.11.3:
-    resolution: {integrity: sha512-PmQi306+M/ct/m5s66Hrg+adPnkD5jiO6IjA7WhWw0gSBSo1EcRegwuI1deZ+wd5pzCGynCcn2DprnE4/yEV4w==}
+  /hono@4.11.7:
+    resolution: {integrity: sha512-l7qMiNee7t82bH3SeyUCt9UF15EVmaBvsppY2zQtrbIhl/yzBTny+YUxsVjSjQ6gaqaeVtZmGocom8TzBlA4Yw==}
     engines: {node: '>=16.9.0'}
     dev: false
 
