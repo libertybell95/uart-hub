@@ -9,6 +9,7 @@ import * as net from 'node:net';
 import { mkdirSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { logger } from './logger.js';
 import {
   IpcMessage,
   IpcRequest,
@@ -31,6 +32,7 @@ interface ConnectedClient {
   id: string;
   socket: net.Socket;
   framer: MessageFramer;
+  clientType?: 'gui' | 'mcp' | 'unknown';
 }
 
 export class IpcServer {
@@ -38,6 +40,8 @@ export class IpcServer {
   private clients: Map<string, ConnectedClient> = new Map();
   private handlers: Map<string, RequestHandler> = new Map();
   private endpointConfig: EndpointConfig;
+  private connectionAttempts: Map<string, number[]> = new Map();
+  private readonly MAX_CONNECTIONS_PER_MINUTE = 20;
 
   constructor(endpointConfig?: EndpointConfig) {
     this.endpointConfig = endpointConfig ?? getDefaultEndpointConfig();
@@ -77,7 +81,7 @@ export class IpcServer {
       }
 
       this.server.listen(address, () => {
-        console.log(`IPC server listening on ${address}`);
+        logger.log(`IPC server listening on ${address}`);
         this.writeEndpointFile();
         resolve();
       });
@@ -95,7 +99,24 @@ export class IpcServer {
 
     const endpointPath = `${appDir}/endpoint.json`;
     writeFileSync(endpointPath, JSON.stringify(this.endpointConfig, null, 2));
-    console.log(`Endpoint file written to ${endpointPath}`);
+    logger.log(`Endpoint file written to ${endpointPath}`);
+  }
+
+  /**
+   * Check if a client should be rate limited
+   */
+  private isRateLimited(clientId: string): boolean {
+    const now = Date.now();
+    const attempts = this.connectionAttempts.get(clientId) || [];
+    const recentAttempts = attempts.filter(t => now - t < 60000); // Last minute
+    
+    if (recentAttempts.length >= this.MAX_CONNECTIONS_PER_MINUTE) {
+      return true;
+    }
+    
+    recentAttempts.push(now);
+    this.connectionAttempts.set(clientId, recentAttempts);
+    return false;
   }
 
   /**
@@ -103,6 +124,15 @@ export class IpcServer {
    */
   private handleConnection(socket: net.Socket): void {
     const clientId = randomUUID();
+    
+    // Rate limit check (using remote address if available)
+    const remoteKey = socket.remoteAddress || clientId;
+    if (this.isRateLimited(remoteKey)) {
+      logger.warn(`[IPC Server] Rate limit exceeded for ${remoteKey}, closing connection`);
+      socket.destroy();
+      return;
+    }
+    
     const client: ConnectedClient = {
       id: clientId,
       socket,
@@ -110,10 +140,12 @@ export class IpcServer {
     };
 
     this.clients.set(clientId, client);
-    console.log(`Client connected: ${clientId}`);
+    logger.log(`[IPC Server] Client connected: ${clientId} (total clients: ${this.clients.size})`);
 
     socket.on('data', (data) => {
+      logger.log(`[IPC Server] Received data from client ${clientId}: ${data.length} bytes`);
       const messages = client.framer.addData(data.toString());
+      logger.log(`[IPC Server] Parsed ${messages.length} messages from client ${clientId}`);
       for (const msg of messages) {
         this.handleMessage(client, msg);
       }
@@ -121,11 +153,11 @@ export class IpcServer {
 
     socket.on('close', () => {
       this.clients.delete(clientId);
-      console.log(`Client disconnected: ${clientId}`);
+      logger.log(`Client disconnected: ${clientId} (type: ${client.clientType || 'unknown'})`);
     });
 
     socket.on('error', (err) => {
-      console.error(`Client ${clientId} error:`, err.message);
+      logger.error(`Client ${clientId} error:`, err.message);
       this.clients.delete(clientId);
     });
   }
@@ -136,26 +168,45 @@ export class IpcServer {
   private async handleMessage(client: ConnectedClient, msg: IpcMessage): Promise<void> {
     if (msg.type !== 'request') {
       // We only handle requests from clients
+      logger.log(`[IPC Server] Received non-request message type: ${msg.type}`);
       return;
     }
 
     const request = msg as IpcRequest;
+    logger.log(`[IPC Server] Received request: ${request.method} (id: ${request.id}, client: ${client.id})`);
     let response: IpcResponse;
 
     try {
       const handler = this.handlers.get(request.method);
       if (!handler) {
+        logger.warn(`[IPC Server] No handler for method: ${request.method}`);
         response = createErrorResponse(
           request.id,
           ErrorCodes.UNKNOWN_METHOD,
           `Unknown method: ${request.method}`
         );
       } else {
-        const result = await handler(request.params ?? {});
+        // Pass client_id in params for handlers that need it
+        const paramsWithClient = { 
+          ...request.params, 
+          __client_id: client.id 
+        };
+        
+        // Add timeout to prevent handlers from blocking indefinitely
+        const HANDLER_TIMEOUT_MS = 30000; // 30 seconds
+        const result = await Promise.race([
+          handler(paramsWithClient),
+          new Promise<never>((_, reject) => 
+            setTimeout(() => reject(new Error(`Handler timeout: ${request.method} took longer than ${HANDLER_TIMEOUT_MS}ms`)), HANDLER_TIMEOUT_MS)
+          )
+        ]);
+        
+        logger.log(`[IPC Server] Handler completed for ${request.method}`);
         response = createSuccessResponse(request.id, result);
       }
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
+      logger.error(`[IPC Server] Handler error for ${request.method}:`, error);
       response = createErrorResponse(
         request.id,
         ErrorCodes.INTERNAL_ERROR,
@@ -171,7 +222,11 @@ export class IpcServer {
    */
   private sendToClient(client: ConnectedClient, msg: IpcMessage): void {
     if (client.socket.writable) {
-      client.socket.write(serializeMessage(msg));
+      const serialized = serializeMessage(msg);
+      logger.log(`[IPC Server] Sending response to client ${client.id}: ${msg.type} (${serialized.length} bytes)`);
+      client.socket.write(serialized);
+    } else {
+      logger.warn(`[IPC Server] Cannot send to client ${client.id}: socket not writable`);
     }
   }
 
@@ -197,6 +252,40 @@ export class IpcServer {
   }
 
   /**
+   * Check if a GUI client is connected
+   */
+  isGuiConnected(): boolean {
+    for (const client of this.clients.values()) {
+      if (client.clientType === 'gui') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Mark a client as GUI
+   */
+  markClientAsGui(clientId: string): void {
+    const client = this.clients.get(clientId);
+    if (client) {
+      client.clientType = 'gui';
+      logger.log(`Client ${clientId} marked as GUI`);
+    }
+  }
+
+  /**
+   * Mark a client as MCP
+   */
+  markClientAsMcp(clientId: string): void {
+    const client = this.clients.get(clientId);
+    if (client) {
+      client.clientType = 'mcp';
+      logger.log(`Client ${clientId} marked as MCP`);
+    }
+  }
+
+  /**
    * Stop the server
    */
   async stop(): Promise<void> {
@@ -210,7 +299,7 @@ export class IpcServer {
       if (this.server) {
         this.server.close(() => {
           this.server = null;
-          console.log('IPC server stopped');
+          logger.log('IPC server stopped');
           resolve();
         });
       } else {

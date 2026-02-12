@@ -152,7 +152,7 @@ Add to your MCP settings:
 | `uarthub_create_session` | Create a new session |
 | `uarthub_end_session` | End a session |
 | `uarthub_pin_session` | Pin/unpin a session |
-| `uarthub_list_ports` | List available serial ports |
+| `uarthub_list_ports` | List available serial ports (shows active sessions) |
 | `uarthub_tail` | Get recent log lines |
 | `uarthub_query` | Query logs with filters |
 

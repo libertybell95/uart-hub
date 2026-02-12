@@ -8,6 +8,7 @@ import { spawn, ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { IpcClient } from './ipc-client.js';
+import { logger } from './logger.js';
 import {
   IPC_METHODS,
   IPC_EVENTS,
@@ -27,14 +28,15 @@ const __dirname = dirname(__filename);
 let mainWindow: BrowserWindow | null = null;
 let ipcClient: IpcClient | null = null;
 let coreProcess: ChildProcess | null = null;
+let isInitializing = true; // Flag to prevent premature quit during startup
 
 /**
  * Create the main window
  */
 function createWindow(): void {
   const preloadPath = join(__dirname, '../preload/index.js');
-  console.log('Preload script path:', preloadPath);
-  console.log('Preload exists:', existsSync(preloadPath));
+  logger.log('Preload script path:', preloadPath);
+  logger.log('Preload exists:', existsSync(preloadPath));
   
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -47,18 +49,36 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
     },
-    show: false,
+    show: false, // Wait for ready-to-show event
   });
 
   // Load the renderer
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'));
+    const htmlPath = join(__dirname, '../renderer/index.html');
+    logger.log('Loading renderer from:', htmlPath);
+    logger.log('Renderer HTML exists:', existsSync(htmlPath));
+    mainWindow.loadFile(htmlPath);
   }
 
   mainWindow.on('ready-to-show', () => {
+    logger.log('Window ready to show');
     mainWindow?.show();
+    isInitializing = false; // Initialization complete when window is shown
+    logger.log('Initialization complete');
+  });
+  
+  mainWindow.webContents.on('did-finish-load', () => {
+    logger.log('Renderer finished loading');
+  });
+  
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
+    logger.error('Failed to load renderer:', errorCode, errorDescription);
+  });
+  
+  mainWindow.webContents.on('crashed', () => {
+    logger.error('Renderer process crashed');
   });
 
   mainWindow.on('closed', () => {
@@ -76,15 +96,20 @@ function createWindow(): void {
  * Start the core service if not running
  */
 async function startCoreService(): Promise<void> {
+  logger.log('[GUI] Checking for existing core service...');
   // Check if core is already running by trying to connect
   ipcClient = new IpcClient();
   
   try {
     await ipcClient.connect();
-    console.log('Connected to existing core service');
+    logger.log('[GUI] Connected to existing core service');
+    // Notify core that GUI is connected (non-blocking)
+    ipcClient.request(IPC_METHODS.GUI_CONNECTED).catch((err) => {
+      logger.warn('[GUI] Failed to notify core of GUI connection:', err);
+    });
     return;
   } catch (err) {
-    console.log('Core not running, starting...');
+    logger.log('[GUI] Core not running, starting new instance...');
     // Disconnect and clean up failed client
     ipcClient.disconnect();
     ipcClient = null;
@@ -115,29 +140,64 @@ async function startCoreService(): Promise<void> {
     );
   }
 
-  console.log(`Starting core from: ${corePath}`);
+  logger.log(`[GUI] Starting core from: ${corePath}`);
   coreProcess = spawn('node', [corePath], {
-    stdio: ['ignore', 'inherit', 'inherit'],
-    detached: false,
+    stdio: ['ignore', 'pipe', 'pipe'], // Capture stdout and stderr
+    detached: true,
     windowsHide: true,
   });
+  
+  logger.log(`[GUI] Core process spawned with PID: ${coreProcess.pid}`);
+  
+  // Forward core logs to console
+  if (coreProcess.stdout) {
+    coreProcess.stdout.on('data', (data) => {
+      logger.log(`[Core Output] ${data.toString().trim()}`);
+    });
+  }
+  
+  if (coreProcess.stderr) {
+    coreProcess.stderr.on('data', (data) => {
+      logger.error(`[Core Error] ${data.toString().trim()}`);
+    });
+  }
+  
+  coreProcess.on('error', (err) => {
+    logger.error(`[GUI] Core process error:`, err);
+  });
+  
+  coreProcess.on('exit', (code, signal) => {
+    logger.log(`[GUI] Core process exited with code ${code}, signal ${signal}`);
+    coreProcess = null;
+  });
+  
+  // Detach immediately so core can run independently
+  coreProcess.unref();
 
   // Wait for core to start and create the named pipe
   // Retry connection with exponential backoff
   const maxRetries = 10;
   const baseDelay = 500;
   
+  logger.log(`[GUI] Waiting for core to start, will retry up to ${maxRetries} times...`);
   for (let i = 0; i < maxRetries; i++) {
-    await new Promise(resolve => setTimeout(resolve, baseDelay * (i + 1)));
+    const delay = baseDelay * (i + 1);
+    logger.log(`[GUI] Waiting ${delay}ms before connection attempt ${i + 1}/${maxRetries}...`);
+    await new Promise(resolve => setTimeout(resolve, delay));
     
     ipcClient = new IpcClient();
     
     try {
       await ipcClient.connect();
-      console.log('Successfully connected to core service');
+      logger.log('[GUI] Successfully connected to core service');
+      // Notify core that GUI is connected (non-blocking)
+      ipcClient.request(IPC_METHODS.GUI_CONNECTED).catch((err) => {
+        logger.warn('[GUI] Failed to notify core of GUI connection:', err);
+      });
       return;
     } catch (err) {
-      console.log(`Connection attempt ${i + 1}/${maxRetries} failed, retrying...`);
+      const error = err instanceof Error ? err : new Error(String(err));
+      logger.log(`[GUI] Connection attempt ${i + 1}/${maxRetries} failed: ${error.message}`);
       ipcClient.disconnect();
       ipcClient = null;
       
@@ -152,7 +212,11 @@ async function startCoreService(): Promise<void> {
  * Setup IPC handlers for renderer
  */
 function setupIpcHandlers(): void {
-  if (!ipcClient) return;
+  logger.log('[GUI] Setting up IPC handlers...');
+  if (!ipcClient) {
+    logger.warn('[GUI] Cannot setup IPC handlers: ipcClient is null');
+    return;
+  }
 
   // Forward events to renderer
   ipcClient.on(IPC_EVENTS.LOG_LINE, (data: LogLineEvent) => {
@@ -354,13 +418,35 @@ function setupIpcHandlers(): void {
 /**
  * App initialization
  */
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception:', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection:', reason);
+});
+
+app.on('quit', () => {
+  console.log('App quit event');
+});
+
 app.whenReady().then(async () => {
+  logger.log('='.repeat(80));
+  logger.log('App ready, initializing...');
+  logger.log('GUI Log file:', logger.getLogFilePath());
+  logger.log('='.repeat(80));
   try {
+    logger.log('Starting core service...');
     await startCoreService();
+    logger.log('Setting up IPC handlers...');
     setupIpcHandlers();
+    logger.log('Creating window...');
     createWindow();
+    logger.log('Window created successfully');
+    // Don't set isInitializing = false here - wait for window to be ready
   } catch (err) {
-    console.error('Failed to initialize:', err);
+    logger.error('Failed to initialize:', err);
+    isInitializing = false;
     await dialog.showErrorBox(
       'UART Hub Startup Error',
       `Failed to initialize application:\n\n${err instanceof Error ? err.message : String(err)}`
@@ -370,9 +456,14 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
+  // Don't quit during initialization
+  if (isInitializing) {
+    console.log('Windows closed during initialization, ignoring');
+    return;
   }
+  // Always quit when all windows are closed (even on macOS for this app)
+  // This will trigger the before-quit handler where we show the dialog
+  app.quit();
 });
 
 app.on('activate', () => {
@@ -381,11 +472,58 @@ app.on('activate', () => {
   }
 });
 
-app.on('before-quit', () => {
-  ipcClient?.disconnect();
-  
-  if (coreProcess) {
-    // Don't kill the core process - let it run independently
-    coreProcess.unref();
+let isQuitting = false;
+
+app.on('before-quit', async (event) => {
+  // Only handle once
+  if (isQuitting) {
+    return;
   }
+  
+  event.preventDefault();
+  isQuitting = true;
+  
+  if (ipcClient) {
+    const result = await dialog.showMessageBox({
+      type: 'question',
+      buttons: ['Keep Core Running', 'Shutdown Core'],
+      defaultId: 0,
+      title: 'Shutdown Core Service?',
+      message: 'Do you want to shutdown the UART Hub core service?',
+      detail: 'If you keep the core running, the MCP server can continue to use it. Otherwise, the core will be shutdown.',
+    });
+
+    const shutdownCore = result.response === 1;
+
+    // Notify core that GUI is disconnecting
+    try {
+      await ipcClient.request(IPC_METHODS.GUI_DISCONNECTED);
+    } catch (err) {
+      console.warn('Failed to notify core of GUI disconnection:', err);
+    }
+
+    // Disconnect the IPC client
+    ipcClient.disconnect();
+    ipcClient = null;
+
+    if (shutdownCore) {
+      // Request core shutdown via IPC (it should accept since GUI is disconnected)
+      try {
+        const tempClient = new IpcClient();
+        await tempClient.connect();
+        await tempClient.request(IPC_METHODS.SHUTDOWN, { requesting_client: 'gui' });
+        tempClient.disconnect();
+      } catch (err) {
+        console.warn('Failed to request core shutdown:', err);
+        // Force kill if IPC fails
+        if (coreProcess && !coreProcess.killed) {
+          coreProcess.kill();
+        }
+      }
+    }
+    // If not shutting down core, it's already detached and will continue running
+  }
+  
+  // Now really quit
+  app.quit();
 });

@@ -9,6 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { logger } from './logger.js';
 import {
   IPC_METHODS,
   IPC_EVENTS,
@@ -48,13 +49,19 @@ class UartHubCore {
    * Start the core service
    */
   async start(): Promise<void> {
-    console.log('Starting UART Hub Core...');
+    logger.log('[Core] Starting UART Hub Core...');
+    logger.log('[Core] Log file:', logger.getLogFilePath());
+    logger.log('[Core] Initializing database...');
     await this.db.init();
+    logger.log('[Core] Setting up serial events...');
     this.setupSerialEvents();
+    logger.log('[Core] Registering IPC handlers...');
     this.registerHandlers();
+    logger.log('[Core] Setting up shutdown handlers...');
     this.setupShutdownHandlers();
+    logger.log('[Core] Starting IPC server...');
     await this.ipcServer.start();
-    console.log('UART Hub Core is running');
+    logger.log('[Core] UART Hub Core is running and ready for connections');
   }
 
   /**
@@ -99,7 +106,51 @@ class UartHubCore {
   private registerHandlers(): void {
     // Port methods
     this.ipcServer.registerHandler(IPC_METHODS.PORTS_LIST, async () => {
-      return this.serialManager.listPorts();
+      try {
+        logger.log('[Core] PORTS_LIST handler called');
+        const ports = await this.serialManager.listPorts();
+        logger.log(`[Core] PORTS_LIST found ${ports.length} available ports`);
+        
+        // Add session information for active ports
+        const portStatus = this.serialManager.getAllPortStatus();
+        logger.log(`[Core] PORTS_LIST found ${portStatus.length} open ports`);
+        
+        const portsWithSessions = ports.map(port => {
+          // Find all active sessions for this port
+          const activePorts = portStatus.filter(ps => ps.port_id === port.port_id && ps.session_id);
+          if (activePorts.length > 0) {
+            logger.log(`[Core] Port ${port.path} has ${activePorts.length} active session(s)`);
+            const activeSessions = activePorts
+              .map(ap => {
+                try {
+                  const session = this.db.getSession(ap.session_id!);
+                  return session ? {
+                    session_id: ap.session_id!,
+                    session_name: session.name
+                  } : null;
+                } catch (err) {
+                  logger.log(`[Core] Error getting session ${ap.session_id}: ${err}`);
+                  return null;
+                }
+              })
+              .filter((s): s is { session_id: string; session_name: string } => s !== null);
+            
+            if (activeSessions.length > 0) {
+              return {
+                ...port,
+                active_sessions: activeSessions
+              };
+            }
+          }
+          return port;
+        });
+        
+        logger.log(`[Core] PORTS_LIST returning ${portsWithSessions.length} ports`);
+        return portsWithSessions;
+      } catch (err) {
+        logger.log(`[Core] PORTS_LIST error: ${err}`);
+        throw err;
+      }
     });
 
     this.ipcServer.registerHandler(IPC_METHODS.PORTS_OPEN, async (params) => {
@@ -123,9 +174,12 @@ class UartHubCore {
 
     this.ipcServer.registerHandler(IPC_METHODS.PORTS_WRITE, async (params) => {
       const p = params as unknown as WritePortParams;
-      if (!p.port_id || p.text === undefined || !p.newline_mode) {
-        throw new Error('Missing required parameters: port_id, text, newline_mode');
+      if (!p.port_id || p.text === undefined) {
+        throw new Error('Missing required parameters: port_id, text');
       }
+
+      // Default newline_mode to LF if not specified
+      const newline_mode = p.newline_mode || 'LF';
 
       // Get the port's session and validate it's active
       const portStatus = this.serialManager.getAllPortStatus();
@@ -147,7 +201,7 @@ class UartHubCore {
         throw new Error(`Cannot write to port ${p.port_id}: session "${session.name}" (${session.id}) is inactive. Please use an active session.`);
       }
 
-      await this.serialManager.write(p.port_id, p.text, p.newline_mode);
+      await this.serialManager.write(p.port_id, p.text, newline_mode);
       return { success: true };
     });
 
@@ -279,8 +333,37 @@ class UartHubCore {
       return { pong: true, timestamp: Date.now() };
     });
 
-    this.ipcServer.registerHandler(IPC_METHODS.SHUTDOWN, async () => {
-      console.log('Shutdown requested via IPC');
+    this.ipcServer.registerHandler(IPC_METHODS.GUI_CONNECTED, async (params) => {
+      const clientId = (params as { __client_id?: string }).__client_id;
+      logger.log(`[Core] GUI_CONNECTED handler called (client: ${clientId})`);
+      if (clientId) {
+        this.ipcServer.markClientAsGui(clientId);
+      }
+      logger.log('[Core] GUI client connected and marked');
+      return { success: true };
+    });
+
+    this.ipcServer.registerHandler(IPC_METHODS.GUI_DISCONNECTED, async () => {
+      console.log('GUI client disconnected');
+      return { success: true };
+    });
+
+    this.ipcServer.registerHandler(IPC_METHODS.IS_GUI_CONNECTED, async () => {
+      return { connected: this.ipcServer.isGuiConnected() };
+    });
+
+    this.ipcServer.registerHandler(IPC_METHODS.SHUTDOWN, async (params) => {
+      const requestingClient = (params as { requesting_client?: string }).requesting_client || 'unknown';
+      
+      // If a GUI is connected and this is not a GUI request, reject shutdown
+      if (this.ipcServer.isGuiConnected() && requestingClient !== 'gui') {
+        return { 
+          success: false, 
+          error: 'Cannot shutdown core while GUI is connected. Close the GUI first.' 
+        };
+      }
+
+      console.log(`Shutdown requested by ${requestingClient}`);
       // Schedule shutdown after responding
       setTimeout(() => this.shutdown(), 100);
       return { success: true };
@@ -312,15 +395,16 @@ class UartHubCore {
     if (this.isShuttingDown) return;
     this.isShuttingDown = true;
 
-    console.log('Shutting down UART Hub Core...');
+    logger.log('Shutting down UART Hub Core...');
 
     try {
       await this.serialManager.closeAll();
       await this.ipcServer.stop();
       this.db.close();
-      console.log('UART Hub Core stopped');
+      logger.log('UART Hub Core stopped');
+      logger.stop(); // Stop the logger cleanup timer
     } catch (err) {
-      console.error('Error during shutdown:', err);
+      logger.error('Error during shutdown:', err);
     }
 
     process.exit(0);
@@ -334,6 +418,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('Failed to start UART Hub Core:', err);
+  logger.error('Failed to start UART Hub Core:', err);
   process.exit(1);
 });

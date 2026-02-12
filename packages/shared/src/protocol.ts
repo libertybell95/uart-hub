@@ -95,6 +95,10 @@ export interface PortInfo {
   productId?: string;
   pnpId?: string;
   locationId?: string;
+  active_sessions?: Array<{
+    session_id: string;
+    session_name: string;
+  }>;
 }
 
 export interface PortOpenOptions {
@@ -120,7 +124,7 @@ export interface ClosePortParams {
 export interface WritePortParams {
   port_id: string;
   text: string;
-  newline_mode: NewlineMode;
+  newline_mode?: NewlineMode;
 }
 
 export interface PortStatus {
@@ -268,6 +272,9 @@ export const IPC_METHODS = {
   // System
   PING: 'ping',
   SHUTDOWN: 'shutdown',
+  GUI_CONNECTED: 'gui.connected',
+  GUI_DISCONNECTED: 'gui.disconnected',
+  IS_GUI_CONNECTED: 'gui.is_connected',
 
   // MCP Server
   MCP_START: 'mcp.start',

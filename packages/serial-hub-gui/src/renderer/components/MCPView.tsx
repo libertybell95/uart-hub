@@ -130,7 +130,7 @@ export const MCPView: React.FC<MCPViewProps> = () => {
     { name: 'uarthub_create_session', description: 'Create a new session and open a serial port. Port automatically closes when session ends.' },
     { name: 'uarthub_end_session', description: 'End a session and automatically close its associated port' },
     { name: 'uarthub_pin_session', description: 'Pin or unpin a session to prevent auto-deletion' },
-    { name: 'uarthub_list_ports', description: 'List available serial ports on the system' },
+    { name: 'uarthub_list_ports', description: 'List available serial ports on the system (shows active sessions)' },
     { name: 'uarthub_tail', description: 'Get the most recent log lines from a session' },
     { name: 'uarthub_query', description: 'Query log lines from a session with filters' },
     { name: 'uarthub_write', description: 'Write data to a serial port (requires active session)' },

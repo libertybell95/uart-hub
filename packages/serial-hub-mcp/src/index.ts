@@ -8,15 +8,73 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { CoreClient } from './core-client.js';
 import {
   IPC_METHODS,
   Session,
   LogLine,
   PortInfo,
+  getAppDataDir,
 } from '@uart-hub/shared';
 
 let coreClient: CoreClient;
+const LOCK_FILE = join(getAppDataDir(), 'mcp.lock');
+
+/**
+ * Acquire a lock file to prevent multiple MCP instances
+ */
+function acquireLock(): boolean {
+  try {
+    if (existsSync(LOCK_FILE)) {
+      const lockData = readFileSync(LOCK_FILE, 'utf-8');
+      const pid = parseInt(lockData);
+      
+      // Check if process is still running
+      try {
+        process.kill(pid, 0); // Signal 0 checks existence without killing
+        console.error(`[MCP] Another MCP instance is already running (PID: ${pid})`);
+        return false;
+      } catch {
+        // Process is dead, remove stale lock
+        console.error('[MCP] Removing stale lock file');
+        unlinkSync(LOCK_FILE);
+      }
+    }
+    
+    writeFileSync(LOCK_FILE, process.pid.toString());
+    
+    // Clean up lock file on exit
+    const cleanup = () => {
+      try {
+        if (existsSync(LOCK_FILE)) {
+          const currentPid = readFileSync(LOCK_FILE, 'utf-8');
+          if (currentPid === process.pid.toString()) {
+            unlinkSync(LOCK_FILE);
+          }
+        }
+      } catch (err) {
+        // Ignore cleanup errors
+      }
+    };
+    
+    process.on('exit', cleanup);
+    process.on('SIGINT', () => {
+      cleanup();
+      process.exit(0);
+    });
+    process.on('SIGTERM', () => {
+      cleanup();
+      process.exit(0);
+    });
+    
+    return true;
+  } catch (err) {
+    console.error('[MCP] Failed to acquire lock:', err);
+    return false;
+  }
+}
 
 /**
  * Format session for LLM output
@@ -52,6 +110,14 @@ function formatPort(port: PortInfo): string {
   let info = port.path;
   if (port.manufacturer) info += ` (${port.manufacturer})`;
   if (port.serialNumber) info += ` S/N: ${port.serialNumber}`;
+  if (port.active_sessions && port.active_sessions.length > 0) {
+    if (port.active_sessions.length === 1) {
+      const session = port.active_sessions[0];
+      info += ` [Active session: "${session.session_name}" (${session.session_id})]`;
+    } else {
+      info += ` [Active sessions: ${port.active_sessions.map(s => `"${s.session_name}" (${s.session_id})`).join(', ')}]`;
+    }
+  }
   return info;
 }
 
@@ -182,7 +248,7 @@ async function createMcpServer(): Promise<McpServer> {
   // Tool: List ports
   server.tool(
     'uarthub_list_ports',
-    'List available serial ports on the system. Use this to discover which ports can be used when creating a new session.',
+    'List available serial ports on the system. Shows active sessions attached to each port if any. Use this to discover which ports can be used when creating a new session.',
     {},
     async () => {
       const ports = await coreClient.request<PortInfo[]>(IPC_METHODS.PORTS_LIST);
@@ -313,6 +379,44 @@ async function createMcpServer(): Promise<McpServer> {
     }
   );
 
+  // Tool: Shutdown core
+  server.tool(
+    'uarthub_shutdown_core',
+    'Shutdown the UART Hub core service. This can only be done if the GUI is not currently connected. Use this when you are done with all UART Hub operations and want to clean up the background service.',
+    {},
+    async () => {
+      try {
+        const result = await coreClient.request<{ success: boolean; error?: string }>(
+          IPC_METHODS.SHUTDOWN,
+          { requesting_client: 'mcp' }
+        );
+
+        if (!result.success) {
+          return {
+            content: [{
+              type: 'text',
+              text: `Cannot shutdown core: ${result.error || 'Unknown error'}`,
+            }],
+          };
+        }
+
+        return {
+          content: [{
+            type: 'text',
+            text: 'Core service shutdown initiated successfully.',
+          }],
+        };
+      } catch (err) {
+        return {
+          content: [{
+            type: 'text',
+            text: `Failed to shutdown core: ${err}`,
+          }],
+        };
+      }
+    }
+  );
+
   return server;
 }
 
@@ -320,14 +424,20 @@ async function createMcpServer(): Promise<McpServer> {
  * Main entry point
  */
 async function main(): Promise<void> {
-  // Connect to core service first
+  // Check for singleton lock to prevent multiple MCP instances
+  if (!acquireLock()) {
+    console.error('[MCP] Another instance is already running. Exiting.');
+    process.exit(1);
+  }
+  
+  // Connect to core service first, starting it if needed
   coreClient = new CoreClient();
   
   try {
-    await coreClient.connect();
+    await coreClient.startCoreIfNeeded();
   } catch (err) {
-    console.error('Failed to connect to UART Hub Core:', err);
-    console.error('Please ensure the core service is running before starting the MCP server.');
+    console.error('Failed to connect to or start UART Hub Core:', err);
+    console.error('Please ensure the core service is available or can be started.');
     process.exit(1);
   }
 

@@ -48,6 +48,7 @@ export class SerialManager extends EventEmitter {
   private ports: Map<string, ManagedPort> = new Map();
   private maxLineBytes: number;
   private flushTimeoutMs: number;
+  private cachedPorts: PortInfo[] = [];
 
   constructor(
     maxLineBytes: number = DEFAULT_MAX_LINE_BYTES,
@@ -62,17 +63,39 @@ export class SerialManager extends EventEmitter {
    * List available serial ports
    */
   async listPorts(): Promise<PortInfo[]> {
-    const ports = await SerialPort.list();
-    return ports.map(p => ({
-      port_id: this.generatePortId(p.path),
-      path: p.path,
-      manufacturer: p.manufacturer,
-      serialNumber: p.serialNumber,
-      vendorId: p.vendorId,
-      productId: p.productId,
-      pnpId: p.pnpId,
-      locationId: p.locationId,
-    }));
+    const LIST_TIMEOUT_MS = 10000; // 10 seconds
+    
+    try {
+      const ports = await Promise.race([
+        SerialPort.list(),
+        new Promise<never>((_, reject) => 
+          setTimeout(() => reject(new Error('SerialPort.list() timeout - device enumeration took too long')), LIST_TIMEOUT_MS)
+        )
+      ]);
+      
+      const portList = ports.map(p => ({
+        port_id: this.generatePortId(p.path),
+        path: p.path,
+        manufacturer: p.manufacturer,
+        serialNumber: p.serialNumber,
+        vendorId: p.vendorId,
+        productId: p.productId,
+        pnpId: p.pnpId,
+        locationId: p.locationId,
+      }));
+      
+      // Cache successful results for graceful degradation
+      this.cachedPorts = portList;
+      return portList;
+    } catch (err) {
+      console.error('Failed to list serial ports, returning cached results:', err);
+      // Return cached results if available, otherwise rethrow
+      if (this.cachedPorts.length > 0) {
+        console.log(`Returning ${this.cachedPorts.length} cached ports`);
+        return this.cachedPorts;
+      }
+      throw err;
+    }
   }
 
   /**

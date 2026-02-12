@@ -6,6 +6,9 @@
 
 import * as net from 'node:net';
 import { readFileSync, existsSync } from 'node:fs';
+import { spawn, ChildProcess } from 'node:child_process';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   IpcMessage,
   IpcResponse,
@@ -16,6 +19,10 @@ import {
   getAppDataDir,
   getDefaultEndpointConfig,
 } from '@uart-hub/shared';
+
+// ESM compatibility for __dirname
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
 
 type ResponseCallback = (response: IpcResponse) => void;
 
@@ -28,6 +35,7 @@ export class CoreClient {
   private reconnectAttempts = 0;
   private readonly maxReconnectAttempts = 20;
   private readonly reconnectDelay = 500; // 500ms
+  private coreProcess: ChildProcess | null = null;
 
   /**
    * Connect to the core service
@@ -66,6 +74,88 @@ export class CoreClient {
         }
       });
     });
+  }
+
+  /**
+   * Start the core service if not already running
+   */
+  async startCoreIfNeeded(): Promise<void> {
+    // Try to connect multiple times before assuming core is not running
+    const initialRetries = 3;
+    const retryDelay = 1000; // 1 second between retries
+
+    for (let i = 0; i < initialRetries; i++) {
+      try {
+        await this.connect();
+        console.error('[MCP] Connected to existing core service');
+        return;
+      } catch (err) {
+        if (i < initialRetries - 1) {
+          console.error(`[MCP] Connection attempt ${i + 1}/${initialRetries} failed, retrying...`);
+          await new Promise(resolve => setTimeout(resolve, retryDelay));
+          this.disconnect();
+        }
+      }
+    }
+
+    // After retries, assume core is not running
+    console.error('[MCP] Core not running after multiple connection attempts, attempting to start...');
+    this.disconnect();
+
+    // Find the core service - check multiple paths
+    const possiblePaths = [
+      // Production path (assuming MCP is installed globally or in node_modules)
+      join(__dirname, '../../../serial-hub-core/dist/index.js'),
+      // Alternative path
+      join(__dirname, '../../serial-hub-core/dist/index.js'),
+      // Development path from MCP package
+      join(__dirname, '../../../serial-hub-core/dist/index.js'),
+    ];
+
+    let corePath: string | undefined;
+    for (const p of possiblePaths) {
+      if (existsSync(p)) {
+        corePath = p;
+        break;
+      }
+    }
+
+    if (!corePath) {
+      throw new Error(
+        'Core service not found. Please ensure the core package is built and available.'
+      );
+    }
+
+    console.error(`[MCP] Starting core from: ${corePath}`);
+    this.coreProcess = spawn('node', [corePath], {
+      stdio: 'ignore', // Don't inherit stdio - core logs would pollute MCP protocol
+      detached: true,
+      windowsHide: true,
+    });
+
+    // Detach so core can run independently
+    this.coreProcess.unref();
+
+    // Wait for core to start and create the named pipe
+    const maxRetries = 10;
+    const baseDelay = 500;
+
+    for (let i = 0; i < maxRetries; i++) {
+      await new Promise(resolve => setTimeout(resolve, baseDelay * (i + 1)));
+
+      try {
+        await this.connect();
+        console.error('[MCP] Successfully connected to newly started core service');
+        return;
+      } catch (err) {
+        console.error(`[MCP] Connection attempt ${i + 1}/${maxRetries} failed, retrying...`);
+        this.disconnect();
+
+        if (i === maxRetries - 1) {
+          throw new Error(`Failed to connect to core service after ${maxRetries} attempts`);
+        }
+      }
+    }
   }
 
   /**

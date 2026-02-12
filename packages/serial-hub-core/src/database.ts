@@ -39,9 +39,36 @@ export class UartHubDatabase {
   private saveTimer: NodeJS.Timeout | null = null;
   private globalRetentionDays: number = DEFAULT_RETENTION_DAYS;
   private initialized = false;
+  private readonly DB_QUERY_TIMEOUT_MS = 5000; // 5 seconds
 
   constructor(dbPath?: string) {
     this.dbPath = dbPath || `${getAppDataDir()}/uarthub.db`;
+  }
+
+  /**
+   * Wrap a synchronous database operation with timeout protection
+   */
+  private withTimeout<T>(operation: () => T, operationName: string): T {
+    let timeoutId: NodeJS.Timeout;
+    let completed = false;
+    
+    // Set a timeout that will log a warning (we can't actually interrupt sync operations)
+    timeoutId = setTimeout(() => {
+      if (!completed) {
+        console.warn(`Database operation '${operationName}' is taking longer than ${this.DB_QUERY_TIMEOUT_MS}ms`);
+      }
+    }, this.DB_QUERY_TIMEOUT_MS);
+    
+    try {
+      const result = operation();
+      completed = true;
+      clearTimeout(timeoutId);
+      return result;
+    } catch (err) {
+      completed = true;
+      clearTimeout(timeoutId);
+      throw err;
+    }
   }
 
   /**
@@ -173,28 +200,30 @@ export class UartHubDatabase {
   }
 
   getSession(id: string): Session | null {
-    const stmt = this.db.prepare('SELECT * FROM sessions WHERE id = ?');
-    stmt.bind([id]);
-    
-    if (stmt.step()) {
-      const row = stmt.getAsObject() as {
-        id: string;
-        name: string;
-        created_at: number;
-        ended_at: number | null;
-        retention_days: number | null;
-        pinned: number;
-        metadata_json: string | null;
-      };
+    return this.withTimeout(() => {
+      const stmt = this.db.prepare('SELECT * FROM sessions WHERE id = ?');
+      stmt.bind([id]);
+      
+      if (stmt.step()) {
+        const row = stmt.getAsObject() as {
+          id: string;
+          name: string;
+          created_at: number;
+          ended_at: number | null;
+          retention_days: number | null;
+          pinned: number;
+          metadata_json: string | null;
+        };
+        stmt.free();
+        return {
+          ...row,
+          pinned: row.pinned === 1,
+        };
+      }
+      
       stmt.free();
-      return {
-        ...row,
-        pinned: row.pinned === 1,
-      };
-    }
-    
-    stmt.free();
-    return null;
+      return null;
+    }, 'getSession');
   }
 
   endSession(id: string): boolean {
